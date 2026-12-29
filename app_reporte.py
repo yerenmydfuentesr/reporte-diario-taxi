@@ -89,14 +89,31 @@ st.markdown("""
 lima_tz = ZoneInfo("America/Lima")
 ahora_lima = datetime.now(lima_tz)
 
-def generar_excel(datos_cab, resumen_apps, liquidacion, gastos, df_viajes):
+def organizar_detalle_para_formato(df_carreras):
+    cols = {
+        ("CABIFY", "EFECTIVO"): [], ("CABIFY", "TARJETA"): [],
+        ("UBER", "EFECTIVO"): [], ("UBER", "TARJETA"): [],
+        ("YANGO", "EFECTIVO"): [], ("YANGO", "TARJETA"): [],
+        ("OTROS", "EFECTIVO"): [], ("OTROS", "TARJETA"): []
+    }
+    for _, row in df_carreras.iterrows():
+        app = row.get("APP")
+        metodo = row.get("MÉTODO")
+        monto = row.get("MONTO")
+        if pd.notna(app) and pd.notna(metodo) and pd.notna(monto) and float(monto) > 0:
+            # YAPE y EFECTIVO van a la columna EFECTIVO del formato físico
+            tipo_col = "TARJETA" if metodo == "TARJETA" else "EFECTIVO"
+            if (app, tipo_col) in cols:
+                cols[(app, tipo_col)].append(float(monto))
+    return cols
+
+def generar_excel(datos_cab, resumen_apps, liquidacion, gastos, df_carreras):
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "Reporte Diario"
     ws.page_setup.orientation = ws.ORIENTATION_LANDSCAPE
     ws.page_setup.paperSize = ws.PAPERSIZE_A4
 
-    # Estilos Azul Marino
     navy_fill = PatternFill(start_color="1B365D", end_color="1B365D", fill_type="solid")
     sub_fill = PatternFill(start_color="D9E2EC", end_color="D9E2EC", fill_type="solid")
     white_bold = Font(name="Arial", size=10, bold=True, color="FFFFFF")
@@ -237,31 +254,30 @@ def generar_excel(datos_cab, resumen_apps, liquidacion, gastos, df_viajes):
         ws[f"B{fila_gasto}"].alignment = center_align
         fila_gasto += 2
 
-    # Llenar detalle de carreras (Filas 10 a 22)
-    cols_df = [
-        "CABIFY_EFECTIVO", "CABIFY_TARJETA",
-        "UBER_EFECTIVO", "UBER_TARJETA",
-        "YANGO_EFECTIVO", "YANGO_TARJETA",
-        "OTROS_EFECTIVO", "OTROS_TARJETA"
+    # Llenar detalle de carreras organizadas en Filas 10 a 22
+    detalle_cols = organizar_detalle_para_formato(df_carreras)
+    orden_claves = [
+        ("CABIFY", "EFECTIVO"), ("CABIFY", "TARJETA"),
+        ("UBER", "EFECTIVO"), ("UBER", "TARJETA"),
+        ("YANGO", "EFECTIVO"), ("YANGO", "TARJETA"),
+        ("OTROS", "EFECTIVO"), ("OTROS", "TARJETA")
     ]
     excel_cols = ["D", "E", "F", "G", "H", "I", "J", "K"]
 
     for r_idx in range(13):
         excel_row = 10 + r_idx
-        if r_idx < len(df_viajes):
-            for c_idx, col_name in enumerate(cols_df):
-                val = df_viajes.iloc[r_idx][col_name]
-                if pd.notna(val) and float(val) > 0:
-                    ws[f"{excel_cols[c_idx]}{excel_row}"] = float(val)
+        for c_idx, clave in enumerate(orden_claves):
+            lista_montos = detalle_cols[clave]
+            if r_idx < len(lista_montos):
+                ws[f"{excel_cols[c_idx]}{excel_row}"] = lista_montos[r_idx]
 
-    # Aplicar bordes y formato numérico a toda la grilla
+    # Aplicar bordes y formato numérico
     for row in ws.iter_rows(min_row=1, max_row=22, min_col=1, max_col=11):
         for cell in row:
             cell.border = border_all
             if isinstance(cell.value, (int, float)) and not (cell.row == 3 and cell.column in [5, 6, 7]):
                 cell.number_format = '#,##0.00'
 
-    # Ajustar anchos
     anchos = {"A": 15, "B": 12, "C": 12, "D": 12, "E": 12, "F": 12, "G": 12, "H": 12, "I": 12, "J": 12, "K": 12}
     for col_letter, width in anchos.items():
         ws.column_dimensions[col_letter].width = width
@@ -271,7 +287,7 @@ def generar_excel(datos_cab, resumen_apps, liquidacion, gastos, df_viajes):
     output.seek(0)
     return output
 
-def generar_pdf(datos_cab, resumen_apps, liquidacion, gastos, df_viajes):
+def generar_pdf(datos_cab, resumen_apps, liquidacion, gastos, df_carreras):
     buffer = io.BytesIO()
     doc = SimpleDocTemplate(buffer, pagesize=landscape(A4), rightMargin=20, leftMargin=20, topMargin=20, bottomMargin=20)
     elements = []
@@ -280,27 +296,18 @@ def generar_pdf(datos_cab, resumen_apps, liquidacion, gastos, df_viajes):
     light_navy = colors.HexColor("#D9E2EC")
 
     data = []
-    # Fila 0
     data.append([f"NOMBRE: {datos_cab['nombre']}", "", "", "REPORTE DIARIO", "", "", "", "", "", f"FECHA: {datos_cab['fecha']}", ""])
-    # Fila 1
     data.append(["APP", "EFECTIVO", "TARJETA", "TURNO", "KM INGRESO", "KM SALIDA", "KM RECORRIDO", "H/INGRESO", "H/SALIDA", "", ""])
-    # Fila 2
     data.append([
         "CABIFY", f"{resumen_apps['CABIFY']['EFECTIVO']:.2f}", f"{resumen_apps['CABIFY']['TARJETA']:.2f}",
         datos_cab["turno"], str(datos_cab["km_ingreso"]), str(datos_cab["km_salida"]),
         str(datos_cab["km_recorrido"]), datos_cab["h_ingreso"], datos_cab["h_salida"], "", ""
     ])
-    # Fila 3
     data.append(["UBER", f"{resumen_apps['UBER']['EFECTIVO']:.2f}", f"{resumen_apps['UBER']['TARJETA']:.2f}", "EFECTIVO TOTAL", "", "YAPE", "", "", "EFECTIVO NETO", "", ""])
-    # Fila 4
     data.append(["YANGO", f"{resumen_apps['YANGO']['EFECTIVO']:.2f}", f"{resumen_apps['YANGO']['TARJETA']:.2f}", f"S/ {liquidacion['efectivo_total']:.2f}", "", f"S/ {liquidacion['yape']:.2f}", "", "", f"S/ {liquidacion['efectivo_neto']:.2f}", "", ""])
-    # Fila 5
     data.append(["OTROS", f"{resumen_apps['OTROS']['EFECTIVO']:.2f}", f"{resumen_apps['OTROS']['TARJETA']:.2f}", "", "", "", "", "", "", "", ""])
-    # Fila 6
     data.append(["TOTAL", f"{resumen_apps['TOTAL']['EFECTIVO']:.2f}", f"{resumen_apps['TOTAL']['TARJETA']:.2f}", "", "", "", "", "", "", "", ""])
-    # Fila 7
     data.append(["PRODUCCIÓN DEL DÍA", "", "", "CABIFY", "", "UBER", "", "YANGO", "", "OTROS", ""])
-    # Fila 8
     data.append(["CONCEPTO", "MONTO", "", "EFECTIVO", "TARJETA", "EFECTIVO", "TARJETA", "EFECTIVO", "TARJETA", "EFECTIVO", "TARJETA"])
 
     lista_gastos = [
@@ -313,11 +320,12 @@ def generar_pdf(datos_cab, resumen_apps, liquidacion, gastos, df_viajes):
         ("ADELANTO", f"S/ {gastos['adelanto']:.2f}"),
     ]
 
-    cols_df = [
-        "CABIFY_EFECTIVO", "CABIFY_TARJETA",
-        "UBER_EFECTIVO", "UBER_TARJETA",
-        "YANGO_EFECTIVO", "YANGO_TARJETA",
-        "OTROS_EFECTIVO", "OTROS_TARJETA"
+    detalle_cols = organizar_detalle_para_formato(df_carreras)
+    orden_claves = [
+        ("CABIFY", "EFECTIVO"), ("CABIFY", "TARJETA"),
+        ("UBER", "EFECTIVO"), ("UBER", "TARJETA"),
+        ("YANGO", "EFECTIVO"), ("YANGO", "TARJETA"),
+        ("OTROS", "EFECTIVO"), ("OTROS", "TARJETA")
     ]
 
     for i in range(14):
@@ -326,9 +334,10 @@ def generar_pdf(datos_cab, resumen_apps, liquidacion, gastos, df_viajes):
             g_lbl, g_val = lista_gastos[i // 2]
 
         row_viajes = []
-        for c_name in cols_df:
-            if i < len(df_viajes) and pd.notna(df_viajes.iloc[i][c_name]) and float(df_viajes.iloc[i][c_name]) > 0:
-                row_viajes.append(f"{float(df_viajes.iloc[i][c_name]):.2f}")
+        for clave in orden_claves:
+            lista_montos = detalle_cols[clave]
+            if i < len(lista_montos):
+                row_viajes.append(f"{lista_montos[i]:.2f}")
             else:
                 row_viajes.append("")
 
@@ -453,49 +462,71 @@ with col_h2:
 
 st.divider()
 
-# 2. REGISTRO DE CARRERAS (CÁLCULO AUTOMÁTICO)
-st.subheader("2️⃣ Detalle de Carreras por Aplicación (Ingresa cada viaje)")
-st.caption("Puedes agregar o editar filas. Los totales superiores se calcularán automáticamente.")
+# 2. REGISTRO DE CARRERAS CON SELECTOR (APP | MÉTODO | MONTO)
+st.subheader("2️⃣ Detalle de Carreras (Selecciona App, Método de Pago y Monto)")
+st.caption("Haz clic en cada celda para elegir la App y si fue EFECTIVO, YAPE o TARJETA. Puedes agregar más filas abajo.")
 
-if "df_viajes" not in st.session_state:
-    st.session_state.df_viajes = pd.DataFrame(
-        [[0.0]*8 for _ in range(10)],
-        columns=[
-            "CABIFY_EFECTIVO", "CABIFY_TARJETA",
-            "UBER_EFECTIVO", "UBER_TARJETA",
-            "YANGO_EFECTIVO", "YANGO_TARJETA",
-            "OTROS_EFECTIVO", "OTROS_TARJETA"
-        ]
-    )
+if "df_carreras" not in st.session_state:
+    st.session_state.df_carreras = pd.DataFrame({
+        "APP": ["CABIFY"] * 8,
+        "MÉTODO": ["EFECTIVO"] * 8,
+        "MONTO": [0.0] * 8
+    })
 
 df_editado = st.data_editor(
-    st.session_state.df_viajes,
+    st.session_state.df_carreras,
     num_rows="dynamic",
     use_container_width=True,
     column_config={
-        "CABIFY_EFECTIVO": st.column_config.NumberColumn("CABIFY (Efec)", min_value=0.0, format="S/ %.2f"),
-        "CABIFY_TARJETA": st.column_config.NumberColumn("CABIFY (Tarj)", min_value=0.0, format="S/ %.2f"),
-        "UBER_EFECTIVO": st.column_config.NumberColumn("UBER (Efec)", min_value=0.0, format="S/ %.2f"),
-        "UBER_TARJETA": st.column_config.NumberColumn("UBER (Tarj)", min_value=0.0, format="S/ %.2f"),
-        "YANGO_EFECTIVO": st.column_config.NumberColumn("YANGO (Efec)", min_value=0.0, format="S/ %.2f"),
-        "YANGO_TARJETA": st.column_config.NumberColumn("YANGO (Tarj)", min_value=0.0, format="S/ %.2f"),
-        "OTROS_EFECTIVO": st.column_config.NumberColumn("OTROS (Efec)", min_value=0.0, format="S/ %.2f"),
-        "OTROS_TARJETA": st.column_config.NumberColumn("OTROS (Tarj)", min_value=0.0, format="S/ %.2f"),
+        "APP": st.column_config.SelectboxColumn(
+            "APLICACIÓN",
+            options=["CABIFY", "UBER", "YANGO", "OTROS"],
+            required=True,
+            default="CABIFY"
+        ),
+        "MÉTODO": st.column_config.SelectboxColumn(
+            "MÉTODO DE PAGO",
+            options=["EFECTIVO", "YAPE", "TARJETA"],
+            required=True,
+            default="EFECTIVO"
+        ),
+        "MONTO": st.column_config.NumberColumn(
+            "MONTO (S/)",
+            min_value=0.0,
+            step=0.10,
+            format="S/ %.2f",
+            default=0.0
+        )
     }
 )
 
-# Cálculos automáticos de totales por App
-cab_ef = float(df_editado["CABIFY_EFECTIVO"].sum())
-cab_tj = float(df_editado["CABIFY_TARJETA"].sum())
-ube_ef = float(df_editado["UBER_EFECTIVO"].sum())
-ube_tj = float(df_editado["UBER_TARJETA"].sum())
-yan_ef = float(df_editado["YANGO_EFECTIVO"].sum())
-yan_tj = float(df_editado["YANGO_TARJETA"].sum())
-otr_ef = float(df_editado["OTROS_EFECTIVO"].sum())
-otr_tj = float(df_editado["OTROS_TARJETA"].sum())
+# Cálculos automáticos por App y Método
+def sumar_carreras(app_name, metodos):
+    if df_editado.empty:
+        return 0.0
+    filtro = df_editado[
+        (df_editado["APP"] == app_name) &
+        (df_editado["MÉTODO"].isin(metodos))
+    ]
+    return float(filtro["MONTO"].fillna(0.0).sum())
+
+# En el resumen por App, EFECTIVO + YAPE van juntos en la columna EFECTIVO
+cab_ef = sumar_carreras("CABIFY", ["EFECTIVO", "YAPE"])
+cab_tj = sumar_carreras("CABIFY", ["TARJETA"])
+ube_ef = sumar_carreras("UBER", ["EFECTIVO", "YAPE"])
+ube_tj = sumar_carreras("UBER", ["TARJETA"])
+yan_ef = sumar_carreras("YANGO", ["EFECTIVO", "YAPE"])
+yan_tj = sumar_carreras("YANGO", ["TARJETA"])
+otr_ef = sumar_carreras("OTROS", ["EFECTIVO", "YAPE"])
+otr_tj = sumar_carreras("OTROS", ["TARJETA"])
 
 tot_ef = cab_ef + ube_ef + yan_ef + otr_ef
 tot_tj = cab_tj + ube_tj + yan_tj + otr_tj
+
+# Total cobrado específicamente por YAPE en las carreras
+yape_carreras = float(
+    df_editado[df_editado["MÉTODO"] == "YAPE"]["MONTO"].fillna(0.0).sum()
+) if not df_editado.empty else 0.0
 
 st.divider()
 
@@ -518,25 +549,29 @@ with col_der:
     st.subheader("4️⃣ Resumen y Liquidación")
     resumen_df = pd.DataFrame({
         "APP": ["CABIFY", "UBER", "YANGO", "OTROS", "TOTAL"],
-        "EFECTIVO": [cab_ef, ube_ef, yan_ef, otr_ef, tot_ef],
+        "EFECTIVO (+YAPE)": [cab_ef, ube_ef, yan_ef, otr_ef, tot_ef],
         "TARJETA": [cab_tj, ube_tj, yan_tj, otr_tj, tot_tj]
     })
     st.dataframe(
-        resumen_df.style.format({"EFECTIVO": "S/ {:.2f}", "TARJETA": "S/ {:.2f}"}),
+        resumen_df.style.format({"EFECTIVO (+YAPE)": "S/ {:.2f}", "TARJETA": "S/ {:.2f}"}),
         use_container_width=True,
         hide_index=True
     )
 
-    yape = st.number_input("PAGOS RECIBIDOS POR YAPE (Se descuenta del efectivo físico)", min_value=0.0, step=1.0, format="%.2f")
+    yape_extra = st.number_input(
+        "YAPE ADICIONAL MANUAL (Si hubo algún Yape fuera de la tabla)",
+        min_value=0.0, step=1.0, format="%.2f"
+    )
+    yape_total = yape_carreras + yape_extra
 
     total_gastos = gasolina + gnv + peajes + aeropuerto + adelanto
-    efectivo_neto = (tot_ef + caja) - (yape + total_gastos)
+    efectivo_neto = (tot_ef + caja) - (yape_total + total_gastos)
 
     m1, m2, m3 = st.columns(3)
     with m1:
         st.markdown(f'<div class="metric-box"><div class="metric-label">Efectivo Total Apps</div><div class="metric-value">S/ {tot_ef:.2f}</div></div>', unsafe_allow_html=True)
     with m2:
-        st.markdown(f'<div class="metric-box"><div class="metric-label">Yape</div><div class="metric-value">S/ {yape:.2f}</div></div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="metric-box"><div class="metric-label">Total Yape</div><div class="metric-value">S/ {yape_total:.2f}</div></div>', unsafe_allow_html=True)
     with m3:
         st.markdown(f'<div class="metric-box"><div class="metric-label">Efectivo a Entregar</div><div class="metric-value">S/ {efectivo_neto:.2f}</div></div>', unsafe_allow_html=True)
 
@@ -564,7 +599,7 @@ resumen_apps = {
 
 liquidacion = {
     "efectivo_total": tot_ef,
-    "yape": yape,
+    "yape": yape_total,
     "efectivo_neto": efectivo_neto
 }
 
@@ -608,7 +643,7 @@ with b3:
                 km_ingreso, km_salida, km_recorrido,
                 datos_cab["h_ingreso"], datos_cab["h_salida"],
                 cab_ef, cab_tj, ube_ef, ube_tj, yan_ef, yan_tj, otr_ef, otr_tj,
-                tot_ef, tot_tj, yape, caja, gasolina, gastos["placa"],
+                tot_ef, tot_tj, yape_total, caja, gasolina, gastos["placa"],
                 gnv, peajes, aeropuerto, adelanto, efectivo_neto,
                 ahora_lima.strftime("%Y-%m-%d %H:%M:%S")
             ]
@@ -619,3 +654,4 @@ with b3:
                 st.error(msg)
         else:
             st.warning("⚠️ Configura 'SHEET_ID' y 'gcp_service_account' en los Secrets de Streamlit para activar el guardado en la nube.")
+
