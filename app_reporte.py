@@ -1,6 +1,7 @@
 import streamlit as st
 import pandas as pd
 import io
+import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 import openpyxl
@@ -284,6 +285,7 @@ def generar_excel(datos_cab, resumen_apps, liquidacion, gastos, df_viajes):
     wb.save(output)
     output.seek(0)
     return output
+
 def generar_pdf(datos_cab, resumen_apps, liquidacion, gastos, df_viajes):
     buffer = io.BytesIO()
     doc = SimpleDocTemplate(buffer, pagesize=landscape(A4), rightMargin=20, leftMargin=20, topMargin=20, bottomMargin=20)
@@ -405,7 +407,18 @@ def generar_pdf(datos_cab, resumen_apps, liquidacion, gastos, df_viajes):
     buffer.seek(0)
     return buffer
 
-def guardar_en_google_sheets(sheet_id, fila_datos):
+def extraer_id_sheet(valor_raw):
+    valor = str(valor_raw).strip()
+    match = re.search(r"/d/([a-zA-Z0-9-_]+)", valor)
+    if match:
+        return match.group(1)
+    return valor
+
+def guardar_en_google_sheets(sheet_id_raw, fila_datos):
+    sheet_id = extraer_id_sheet(sheet_id_raw)
+    if not sheet_id or "PEGA_AQUI" in sheet_id:
+        return False, "⚠️ Aún tienes el texto de ejemplo en SHEET_ID. Reemplázalo en los Secrets de Streamlit por el enlace o ID real de tu Google Sheet."
+
     try:
         creds_dict = dict(st.secrets["gcp_service_account"])
         client = gspread.service_account_from_dict(creds_dict)
@@ -423,8 +436,11 @@ def guardar_en_google_sheets(sheet_id, fila_datos):
 
         sheet.append_row(fila_datos)
         return True, "✅ Registro guardado exitosamente en Google Sheets."
+    except gspread.exceptions.APIError as e:
+        detalle = e.response.text if hasattr(e, "response") else str(e)
+        return False, f"❌ Error de Google API (ID usado: `{sheet_id}`): {detalle}"
     except Exception as e:
-        return False, f"❌ Error al conectar con Google Sheets: {str(e)}"
+        return False, f"❌ Error al conectar (ID usado: `{sheet_id}`): {repr(e)}"
 
 # --- INTERFAZ DE USUARIO ---
 # 1. DATOS GENERALES Y TURNO
