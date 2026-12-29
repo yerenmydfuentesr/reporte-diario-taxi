@@ -106,12 +106,100 @@ def organizar_detalle_para_formato(df_viajes):
                 cols[(app, tipo_col)].append(float(monto))
     return cols
 
+def construir_matriz_formato(datos_cab, resumen_apps, liquidacion, gastos, df_viajes):
+    matriz = [["" for _ in range(11)] for _ in range(22)]
+
+    # Fila 1 (índice 0)
+    matriz[0][0] = f"NOMBRE: {datos_cab['nombre']}"
+    matriz[0][3] = "REPORTE DIARIO"
+    matriz[0][9] = f"FECHA: {datos_cab['fecha']}"
+
+    # Fila 2 (índice 1)
+    headers_sup = ["APP", "EFECTIVO", "TARJETA", "TURNO", "KM INGRESO", "KM SALIDA", "KM RECORRIDO", "H/INGRESO", "H/SALIDA", "", ""]
+    matriz[1] = headers_sup
+
+    # Fila 3 (índice 2)
+    matriz[2][0] = "CABIFY"
+    matriz[2][1] = resumen_apps["CABIFY"]["EFECTIVO"]
+    matriz[2][2] = resumen_apps["CABIFY"]["TARJETA"]
+    matriz[2][3] = datos_cab["turno"]
+    matriz[2][4] = datos_cab["km_ingreso"]
+    matriz[2][5] = datos_cab["km_salida"]
+    matriz[2][6] = datos_cab["km_recorrido"]
+    matriz[2][7] = datos_cab["h_ingreso"]
+    matriz[2][8] = datos_cab["h_salida"]
+
+    # Filas 4-7 (índices 3-6)
+    apps_orden = ["UBER", "YANGO", "OTROS", "TOTAL"]
+    for idx, app in enumerate(apps_orden, start=3):
+        matriz[idx][0] = app
+        matriz[idx][1] = resumen_apps[app]["EFECTIVO"]
+        matriz[idx][2] = resumen_apps[app]["TARJETA"]
+
+    # Bloque Liquidación
+    matriz[3][3] = "EFECTIVO TOTAL"
+    matriz[3][5] = "YAPE"
+    matriz[3][8] = "EFECTIVO NETO"
+
+    matriz[4][3] = liquidacion["efectivo_total"]
+    matriz[4][5] = liquidacion["yape"]
+    matriz[4][8] = liquidacion["efectivo_neto"]
+
+    # Fila 8 (índice 7)
+    matriz[7][0] = "PRODUCCIÓN DEL DÍA"
+    matriz[7][3] = "CABIFY"
+    matriz[7][5] = "UBER"
+    matriz[7][7] = "YANGO"
+    matriz[7][9] = "OTROS"
+
+    # Fila 9 (índice 8)
+    for idx in range(8):
+        matriz[8][3 + idx] = "EFECTIVO" if idx % 2 == 0 else "TARJETA"
+
+    # Gastos (Filas 9 a 22 -> índices 8 a 21)
+    items_gastos = [
+        ("CAJA", gastos["caja"]),
+        ("GASOLINA", gastos["gasolina"]),
+        ("PLACA", gastos["placa"]),
+        ("GNV", gastos["gnv"]),
+        ("PEAJES", gastos["peajes"]),
+        ("AEROPUERTO", gastos["aeropuerto"]),
+        ("ADELANTO", gastos["adelanto"]),
+    ]
+    fila_g = 8
+    for label, val in items_gastos:
+        matriz[fila_g][0] = label
+        matriz[fila_g][1] = val
+        fila_g += 2
+
+    # Detalle de carreras (Filas 10 a 22 -> índices 9 a 21)
+    detalle_cols = organizar_detalle_para_formato(df_viajes)
+    orden_claves = [
+        ("CABIFY", "EFECTIVO"), ("CABIFY", "TARJETA"),
+        ("UBER", "EFECTIVO"), ("UBER", "TARJETA"),
+        ("YANGO", "EFECTIVO"), ("YANGO", "TARJETA"),
+        ("OTROS", "EFECTIVO"), ("OTROS", "TARJETA")
+    ]
+    for r_idx in range(13):
+        for c_idx, clave in enumerate(orden_claves):
+            lista_montos = detalle_cols[clave]
+            if r_idx < len(lista_montos):
+                matriz[9 + r_idx][3 + c_idx] = lista_montos[r_idx]
+
+    return matriz
+
 def generar_excel(datos_cab, resumen_apps, liquidacion, gastos, df_viajes):
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "Reporte Diario"
     ws.page_setup.orientation = ws.ORIENTATION_LANDSCAPE
     ws.page_setup.paperSize = ws.PAPERSIZE_A4
+
+    matriz = construir_matriz_formato(datos_cab, resumen_apps, liquidacion, gastos, df_viajes)
+    for r_idx, fila in enumerate(matriz, start=1):
+        for c_idx, val in enumerate(fila, start=1):
+            if val != "":
+                ws.cell(row=r_idx, column=c_idx, value=val)
 
     navy_fill = PatternFill(start_color="1B365D", end_color="1B365D", fill_type="solid")
     sub_fill = PatternFill(start_color="D9E2EC", end_color="D9E2EC", fill_type="solid")
@@ -124,156 +212,61 @@ def generar_excel(datos_cab, resumen_apps, liquidacion, gastos, df_viajes):
     center_align = Alignment(horizontal="center", vertical="center", wrap_text=True)
     left_align = Alignment(horizontal="left", vertical="center")
 
-    # Fila 1: Nombre, Título, Fecha
-    ws.merge_cells("A1:C1")
-    ws["A1"] = f"NOMBRE: {datos_cab['nombre']}"
+    rangos_merge = [
+        "A1:C1", "D1:I1", "J1:K1", "I2:K2", "I3:K3",
+        "D4:E4", "F4:H4", "I4:K4",
+        "D5:E7", "F5:H7", "I5:K7",
+        "A8:C8", "D8:E8", "F8:G8", "H8:I8", "J8:K8",
+        "B9:C10", "B11:C12", "B13:C14", "B15:C16", "B17:C18", "B19:C20", "B21:C22",
+        "A9:A10", "A11:A12", "A13:A14", "A15:A16", "A17:A18", "A19:A20", "A21:A22"
+    ]
+    for rng in rangos_merge:
+        ws.merge_cells(rng)
+
     ws["A1"].font = bold_font
     ws["A1"].alignment = left_align
-
-    ws.merge_cells("D1:I1")
-    ws["D1"] = "REPORTE DIARIO"
     ws["D1"].font = title_font
     ws["D1"].fill = navy_fill
     ws["D1"].alignment = center_align
-
-    ws.merge_cells("J1:K1")
-    ws["J1"] = f"FECHA: {datos_cab['fecha']}"
     ws["J1"].font = bold_font
     ws["J1"].alignment = center_align
 
-    # Fila 2: Encabezados de Tabla Superior
-    headers_sup = [
-        ("A2", "APP"), ("B2", "EFECTIVO"), ("C2", "TARJETA"),
-        ("D2", "TURNO"), ("E2", "KM INGRESO"), ("F2", "KM SALIDA"),
-        ("G2", "KM RECORRIDO"), ("H2", "H/INGRESO"), ("I2", "H/SALIDA")
-    ]
-    ws.merge_cells("I2:K2")
+    for col_let in ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K"]:
+        ws[f"{col_let}2"].font = white_bold
+        ws[f"{col_let}2"].fill = navy_fill
+        ws[f"{col_let}2"].alignment = center_align
+        ws[f"{col_let}8"].font = white_bold
+        ws[f"{col_let}8"].fill = navy_fill
+        ws[f"{col_let}8"].alignment = center_align
 
-    for cell_ref, text in headers_sup:
-        ws[cell_ref] = text
-        ws[cell_ref].font = white_bold
-        ws[cell_ref].fill = navy_fill
-        ws[cell_ref].alignment = center_align
+    for r in range(3, 8):
+        ws[f"A{r}"].font = bold_font
+    for col_let in ["A", "B", "C"]:
+        ws[f"{col_let}7"].fill = sub_fill
+        ws[f"{col_let}7"].font = bold_font
 
-    # Fila 3: Cabify + Datos de Turno/Km/Horas
-    ws["A3"] = "CABIFY"
-    ws["A3"].font = bold_font
-    ws["B3"] = resumen_apps["CABIFY"]["EFECTIVO"]
-    ws["C3"] = resumen_apps["CABIFY"]["TARJETA"]
-    ws["D3"] = datos_cab["turno"]
-    ws["E3"] = datos_cab["km_ingreso"]
-    ws["F3"] = datos_cab["km_salida"]
-    ws["G3"] = datos_cab["km_recorrido"]
-    ws["H3"] = datos_cab["h_ingreso"]
-    ws.merge_cells("I3:K3")
-    ws["I3"] = datos_cab["h_salida"]
-    for col_let in ["D", "E", "F", "G", "H", "I"]:
-        ws[f"{col_let}3"].alignment = center_align
-
-    # Fila 4-7: Uber, Yango, Otros, Total
-    apps_orden = ["UBER", "YANGO", "OTROS", "TOTAL"]
-    for idx, app in enumerate(apps_orden, start=4):
-        ws[f"A{idx}"] = app
-        ws[f"A{idx}"].font = bold_font
-        ws[f"B{idx}"] = resumen_apps[app]["EFECTIVO"]
-        ws[f"C{idx}"] = resumen_apps[app]["TARJETA"]
-        if app == "TOTAL":
-            ws[f"A{idx}"].fill = sub_fill
-            ws[f"B{idx}"].fill = sub_fill
-            ws[f"C{idx}"].fill = sub_fill
-            ws[f"B{idx}"].font = bold_font
-            ws[f"C{idx}"].font = bold_font
-
-    # Bloque Liquidación (D4:K7)
-    ws.merge_cells("D4:E4")
-    ws["D4"] = "EFECTIVO TOTAL"
-    ws.merge_cells("F4:H4")
-    ws["F4"] = "YAPE"
-    ws.merge_cells("I4:K4")
-    ws["I4"] = "EFECTIVO NETO"
-
-    for ref in ["D4", "F4", "I4"]:
-        ws[ref].font = white_bold
-        ws[ref].fill = navy_fill
-        ws[ref].alignment = center_align
-
-    ws.merge_cells("D5:E7")
-    ws["D5"] = liquidacion["efectivo_total"]
-    ws.merge_cells("F5:H7")
-    ws["F5"] = liquidacion["yape"]
-    ws.merge_cells("I5:K7")
-    ws["I5"] = liquidacion["efectivo_neto"]
+    for col_let in ["D", "E", "F", "G", "H", "I", "J", "K"]:
+        ws[f"{col_let}4"].font = white_bold
+        ws[f"{col_let}4"].fill = navy_fill
+        ws[f"{col_let}4"].alignment = center_align
+        ws[f"{col_let}9"].font = bold_font
+        ws[f"{col_let}9"].fill = sub_fill
+        ws[f"{col_let}9"].alignment = center_align
 
     for ref in ["D5", "F5", "I5"]:
         ws[ref].font = Font(name="Arial", size=12, bold=True)
         ws[ref].alignment = center_align
 
-    # Fila 8: Producción del Día + Encabezados Detalle Apps
-    ws.merge_cells("A8:C8")
-    ws["A8"] = "PRODUCCIÓN DEL DÍA"
-    ws["A8"].font = white_bold
-    ws["A8"].fill = navy_fill
-    ws["A8"].alignment = center_align
+    for r in range(9, 22, 2):
+        ws[f"A{r}"].font = bold_font
+        ws[f"A{r}"].alignment = left_align
+        ws[f"B{r}"].alignment = center_align
 
-    app_cols = [("D8:E8", "CABIFY"), ("F8:G8", "UBER"), ("H8:I8", "YANGO"), ("J8:K8", "OTROS")]
-    for rng, title in app_cols:
-        ws.merge_cells(rng)
-        top_left = rng.split(":")[0]
-        ws[top_left] = title
-        ws[top_left].font = white_bold
-        ws[top_left].fill = navy_fill
-        ws[top_left].alignment = center_align
-
-    # Fila 9: Sub-encabezados Efectivo / Tarjeta para detalle
-    sub_cols = ["D9", "E9", "F9", "G9", "H9", "I9", "J9", "K9"]
-    for idx, col in enumerate(sub_cols):
-        ws[col] = "EFECTIVO" if idx % 2 == 0 else "TARJETA"
-        ws[col].font = bold_font
-        ws[col].fill = sub_fill
-        ws[col].alignment = center_align
-
-    # Gastos (A9:C22 - 2 filas por cada ítem)
-    items_gastos = [
-        ("CAJA", gastos["caja"]),
-        ("GASOLINA", gastos["gasolina"]),
-        ("PLACA", gastos["placa"]),
-        ("GNV", gastos["gnv"]),
-        ("PEAJES", gastos["peajes"]),
-        ("AEROPUERTO", gastos["aeropuerto"]),
-        ("ADELANTO", gastos["adelanto"]),
-    ]
-    fila_gasto = 9
-    for label, val in items_gastos:
-        ws.merge_cells(f"A{fila_gasto}:A{fila_gasto+1}")
-        ws.merge_cells(f"B{fila_gasto}:C{fila_gasto+1}")
-        ws[f"A{fila_gasto}"] = label
-        ws[f"A{fila_gasto}"].font = bold_font
-        ws[f"A{fila_gasto}"].alignment = left_align
-        ws[f"B{fila_gasto}"] = val
-        ws[f"B{fila_gasto}"].alignment = center_align
-        fila_gasto += 2
-
-    # Llenar detalle de carreras organizadas en Filas 10 a 22
-    detalle_cols = organizar_detalle_para_formato(df_viajes)
-    orden_claves = [
-        ("CABIFY", "EFECTIVO"), ("CABIFY", "TARJETA"),
-        ("UBER", "EFECTIVO"), ("UBER", "TARJETA"),
-        ("YANGO", "EFECTIVO"), ("YANGO", "TARJETA"),
-        ("OTROS", "EFECTIVO"), ("OTROS", "TARJETA")
-    ]
-    excel_cols = ["D", "E", "F", "G", "H", "I", "J", "K"]
-
-    for r_idx in range(13):
-        excel_row = 10 + r_idx
-        for c_idx, clave in enumerate(orden_claves):
-            lista_montos = detalle_cols[clave]
-            if r_idx < len(lista_montos):
-                ws[f"{excel_cols[c_idx]}{excel_row}"] = lista_montos[r_idx]
-
-    # Aplicar bordes y formato numérico
     for row in ws.iter_rows(min_row=1, max_row=22, min_col=1, max_col=11):
         for cell in row:
             cell.border = border_all
+            if cell.row == 3 and cell.column >= 4:
+                cell.alignment = center_align
             if isinstance(cell.value, (int, float)) and not (cell.row == 3 and cell.column in [5, 6, 7]):
                 cell.number_format = '#,##0.00'
 
@@ -414,17 +407,71 @@ def extraer_id_sheet(valor_raw):
         return match.group(1)
     return valor
 
-def guardar_en_google_sheets(sheet_id_raw, fila_datos):
+def guardar_en_google_sheets(sheet_id_raw, datos_cab, resumen_apps, liquidacion, gastos, df_viajes, fila_resumen):
     sheet_id = extraer_id_sheet(sheet_id_raw)
     if not sheet_id or "PEGA_AQUI" in sheet_id:
-        return False, "⚠️ Aún tienes el texto de ejemplo en SHEET_ID. Reemplázalo en los Secrets de Streamlit por el enlace o ID real de tu Google Sheet."
+        return False, "⚠️ Reemplaza SHEET_ID en los Secrets de Streamlit por el enlace o ID real de tu Google Sheet."
 
     try:
         creds_dict = dict(st.secrets["gcp_service_account"])
         client = gspread.service_account_from_dict(creds_dict)
-        sheet = client.open_by_key(sheet_id).sheet1
+        spreadsheet = client.open_by_key(sheet_id)
 
-        if len(sheet.get_all_values()) == 0:
+        # 1. Crear o actualizar pestaña con el FORMATO VISUAL EXACTO del día
+        fecha_limpia = datos_cab["fecha"].replace("/", "-")
+        nombre_pestana = f"{fecha_limpia}_{datos_cab['turno']}"[:30]
+
+        try:
+            ws_formato = spreadsheet.worksheet(nombre_pestana)
+            ws_formato.clear()
+        except gspread.exceptions.WorksheetNotFound:
+            ws_formato = spreadsheet.add_worksheet(title=nombre_pestana, rows=25, cols=11)
+
+        matriz = construir_matriz_formato(datos_cab, resumen_apps, liquidacion, gastos, df_viajes)
+        ws_formato.update(range_name="A1:K22", values=matriz)
+
+        # Aplicar combinaciones de celdas y diseño Azul Marino en Google Sheets
+        navy_bg = {"red": 0.106, "green": 0.212, "blue": 0.365}
+        sub_bg = {"red": 0.851, "green": 0.886, "blue": 0.925}
+        white_txt = {"red": 1.0, "green": 1.0, "blue": 1.0}
+        navy_border = {"style": "SOLID", "width": 1, "color": navy_bg}
+
+        rangos_merge = [
+            "A1:C1", "D1:I1", "J1:K1", "I2:K2", "I3:K3",
+            "D4:E4", "F4:H4", "I4:K4",
+            "D5:E7", "F5:H7", "I5:K7",
+            "A8:C8", "D8:E8", "F8:G8", "H8:I8", "J8:K8",
+            "B9:C10", "B11:C12", "B13:C14", "B15:C16", "B17:C18", "B19:C20", "B21:C22",
+            "A9:A10", "A11:A12", "A13:A14", "A15:A16", "A17:A18", "A19:A20", "A21:A22"
+        ]
+        for rng in rangos_merge:
+            ws_formato.merge_cells(rng)
+
+        ws_formato.format("A1:K22", {
+            "horizontalAlignment": "CENTER",
+            "verticalAlignment": "MIDDLE",
+            "textFormat": {"fontFamily": "Arial", "fontSize": 10},
+            "borders": {"top": navy_border, "bottom": navy_border, "left": navy_border, "right": navy_border}
+        })
+        ws_formato.format("A1:C1", {"horizontalAlignment": "LEFT", "textFormat": {"bold": True}})
+        ws_formato.format("J1:K1", {"textFormat": {"bold": True}})
+        ws_formato.format("D1:I1", {"backgroundColor": navy_bg, "textFormat": {"foregroundColor": white_txt, "bold": True, "fontSize": 14}})
+        ws_formato.format("A2:K2", {"backgroundColor": navy_bg, "textFormat": {"foregroundColor": white_txt, "bold": True}})
+        ws_formato.format("D4:K4", {"backgroundColor": navy_bg, "textFormat": {"foregroundColor": white_txt, "bold": True}})
+        ws_formato.format("A8:K8", {"backgroundColor": navy_bg, "textFormat": {"foregroundColor": white_txt, "bold": True}})
+        ws_formato.format("A7:C7", {"backgroundColor": sub_bg, "textFormat": {"bold": True}})
+        ws_formato.format("D9:K9", {"backgroundColor": sub_bg, "textFormat": {"bold": True}})
+        ws_formato.format("A3:A7", {"textFormat": {"bold": True}})
+        ws_formato.format("A9:A22", {"horizontalAlignment": "LEFT", "textFormat": {"bold": True}})
+        ws_formato.format("D5:K7", {"textFormat": {"bold": True, "fontSize": 12}})
+
+        # 2. Guardar también una fila resumen en la pestaña "Historial"
+        try:
+            ws_hist = spreadsheet.worksheet("Historial")
+        except gspread.exceptions.WorksheetNotFound:
+            ws_hist = spreadsheet.add_worksheet(title="Historial", rows=1000, cols=28)
+
+        if len(ws_hist.get_all_values()) == 0:
             encabezados = [
                 "Fecha", "Nombre", "Turno", "Km_Ingreso", "Km_Salida", "Km_Recorrido",
                 "H_Ingreso", "H_Salida", "Cabify_Efec", "Cabify_Tarj", "Uber_Efec", "Uber_Tarj",
@@ -432,15 +479,12 @@ def guardar_en_google_sheets(sheet_id_raw, fila_datos):
                 "Yape", "Caja", "Gasolina", "Placa", "GNV", "Peajes", "Aeropuerto", "Adelanto",
                 "Efectivo_Neto_Entregar", "Timestamp_Lima"
             ]
-            sheet.append_row(encabezados)
+            ws_hist.append_row(encabezados)
 
-        sheet.append_row(fila_datos)
-        return True, "✅ Registro guardado exitosamente en Google Sheets."
-    except gspread.exceptions.APIError as e:
-        detalle = e.response.text if hasattr(e, "response") else str(e)
-        return False, f"❌ Error de Google API (ID usado: `{sheet_id}`): {detalle}"
+        ws_hist.append_row(fila_resumen)
+        return True, f"✅ Reporte guardado con el formato exacto en la pestaña '{nombre_pestana}' y registrado en 'Historial'."
     except Exception as e:
-        return False, f"❌ Error al conectar (ID usado: `{sheet_id}`): {repr(e)}"
+        return False, f"❌ Error al guardar en Google Sheets: {str(e)}"
 
 # --- INTERFAZ DE USUARIO ---
 # 1. DATOS GENERALES Y TURNO
@@ -651,10 +695,14 @@ with b3:
                 gnv, peajes, aeropuerto, adelanto, efectivo_neto,
                 ahora_lima.strftime("%Y-%m-%d %H:%M:%S")
             ]
-            ok, msg = guardar_en_google_sheets(st.secrets["SHEET_ID"], fila_gs)
+            ok, msg = guardar_en_google_sheets(
+                st.secrets["SHEET_ID"], datos_cab, resumen_apps, liquidacion, gastos, df_editado, fila_gs
+            )
             if ok:
                 st.success(msg)
             else:
                 st.error(msg)
         else:
             st.warning("⚠️ Configura 'SHEET_ID' y 'gcp_service_account' en los Secrets de Streamlit para activar el guardado en la nube.")
+
+
