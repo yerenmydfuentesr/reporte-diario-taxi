@@ -3,4 +3,5 @@ pandas
 openpyxl
 reportlab
 gspread
-google-auth
+Pillow
+requests
