@@ -409,10 +409,10 @@ def generar_pdf(datos_cab, resumen_apps, liquidacion, gastos, df_viajes):
 
 def guardar_en_google_sheets(sheet_id, fila_datos):
     try:
-        scopes = [
+                scopes = [
             "https://googleapis.com",
             "https://googleapis.com"
-        ]
+        ]        
         creds_dict = dict(st.secrets["gcp_service_account"])
         creds = Credentials.from_service_account_info(creds_dict, scopes=scopes)
         client = gspread.authorize(creds)
