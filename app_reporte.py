@@ -2,10 +2,13 @@ import streamlit as st
 import pandas as pd
 import io
 import re
+import requests
 from datetime import datetime
 from zoneinfo import ZoneInfo
+from PIL import Image
 import openpyxl
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+from openpyxl.drawing.image import Image as OpenpyxlImage
 from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib import colors
 from reportlab.platypus import SimpleDocTemplate, Table, TableStyle
@@ -81,7 +84,7 @@ st.markdown("""
 st.markdown("""
     <div class="header-banner">
         <p class="header-title">🚖 REPORTE DIARIO DE PRODUCCIÓN</p>
-        <p class="header-subtitle">Control de Carreras, Liquidación y Gastos Operativos</p>
+        <p class="header-subtitle">Control de Carreras, Liquidación, Gastos y Evidencias</p>
     </div>
 """, unsafe_allow_html=True)
 
@@ -188,7 +191,7 @@ def construir_matriz_formato(datos_cab, resumen_apps, liquidacion, gastos, df_vi
 
     return matriz
 
-def generar_excel(datos_cab, resumen_apps, liquidacion, gastos, df_viajes):
+def generar_excel(datos_cab, resumen_apps, liquidacion, gastos, df_viajes, evidencias_files=None):
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "Reporte Diario"
@@ -270,9 +273,38 @@ def generar_excel(datos_cab, resumen_apps, liquidacion, gastos, df_viajes):
             if isinstance(cell.value, (int, float)) and not (cell.row == 3 and cell.column in [5, 6, 7]):
                 cell.number_format = '#,##0.00'
 
-    anchos = {"A": 15, "B": 12, "C": 12, "D": 12, "E": 12, "F": 12, "G": 12, "H": 12, "I": 12, "J": 12, "K": 12}
+    anchos = {"A": 15, "B": 12, "C": 12, "D": 12, "E": 12, "F": 12, "G": 12, "H": 12, "I": 12, "J": 12, "K": 12, "L": 3}
     for col_letter, width in anchos.items():
         ws.column_dimensions[col_letter].width = width
+
+    # --- INCRUSTAR EVIDENCIAS A PARTIR DE LA COLUMNA M (igual a la foto) ---
+    if evidencias_files:
+        col_actual = 13  # Columna M
+        for archivo in evidencias_files:
+            try:
+                archivo.seek(0)
+                pil_img = Image.open(archivo)
+                if pil_img.mode in ("RGBA", "P"):
+                    pil_img = pil_img.convert("RGB")
+                # Redimensionar manteniendo proporción a 430px de alto (altura exacta de filas 1-22)
+                alto_objetivo = 430
+                proporcion = alto_objetivo / float(pil_img.height)
+                ancho_objetivo = int(float(pil_img.width) * proporcion)
+                pil_img = pil_img.resize((ancho_objetivo, alto_objetivo), Image.Resampling.LANCZOS)
+
+                img_buffer = io.BytesIO()
+                pil_img.save(img_buffer, format="JPEG", quality=85)
+                img_buffer.seek(0)
+
+                xl_img = OpenpyxlImage(img_buffer)
+                col_letra = openpyxl.utils.get_column_letter(col_actual)
+                ws.add_image(xl_img, f"{col_letra}1")
+
+                # Calcular cuántas columnas ocupa la foto y dejar 1 columna de espacio
+                cols_ocupadas = max(2, int(ancho_objetivo / 85) + 1)
+                col_actual += cols_ocupadas
+            except Exception:
+                pass
 
     output = io.BytesIO()
     wb.save(output)
@@ -400,6 +432,30 @@ def generar_pdf(datos_cab, resumen_apps, liquidacion, gastos, df_viajes):
     buffer.seek(0)
     return buffer
 
+def subir_evidencia_imagen(archivo):
+    try:
+        archivo.seek(0)
+        pil_img = Image.open(archivo)
+        if pil_img.mode in ("RGBA", "P"):
+            pil_img = pil_img.convert("RGB")
+        # Optimizar peso para carga rápida
+        pil_img.thumbnail((1200, 1200), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        pil_img.save(buf, format="JPEG", quality=82)
+        buf.seek(0)
+
+        resp = requests.post(
+            "https://catbox.moe",
+            data={"reqtype": "fileupload"},
+            files={"fileToUpload": ("evidencia.jpg", buf, "image/jpeg")},
+            timeout=20
+        )
+        if resp.status_code == 200 and resp.text.startswith("https://"):
+            return resp.text.strip()
+    except Exception:
+        pass
+    return None
+
 def extraer_id_sheet(valor_raw):
     valor = str(valor_raw).strip()
     match = re.search(r"/d/([a-zA-Z0-9-_]+)", valor)
@@ -407,7 +463,7 @@ def extraer_id_sheet(valor_raw):
         return match.group(1)
     return valor
 
-def guardar_en_google_sheets(sheet_id_raw, datos_cab, resumen_apps, liquidacion, gastos, df_viajes, fila_resumen):
+def guardar_en_google_sheets(sheet_id_raw, datos_cab, resumen_apps, liquidacion, gastos, df_viajes, fila_resumen, evidencias_files=None):
     sheet_id = extraer_id_sheet(sheet_id_raw)
     if not sheet_id or "PEGA_AQUI" in sheet_id:
         return False, "⚠️ Reemplaza SHEET_ID en los Secrets de Streamlit por el enlace o ID real de tu Google Sheet."
@@ -421,11 +477,14 @@ def guardar_en_google_sheets(sheet_id_raw, datos_cab, resumen_apps, liquidacion,
         fecha_limpia = datos_cab["fecha"].replace("/", "-")
         nombre_pestana = f"{fecha_limpia}_{datos_cab['turno']}"[:30]
 
+        total_cols = 12 + (len(evidencias_files) * 4 if evidencias_files else 0)
         try:
             ws_formato = spreadsheet.worksheet(nombre_pestana)
             ws_formato.clear()
+            if ws_formato.col_count < total_cols:
+                ws_formato.resize(rows=25, cols=total_cols)
         except gspread.exceptions.WorksheetNotFound:
-            ws_formato = spreadsheet.add_worksheet(title=nombre_pestana, rows=25, cols=11)
+            ws_formato = spreadsheet.add_worksheet(title=nombre_pestana, rows=25, cols=max(12, total_cols))
 
         matriz = construir_matriz_formato(datos_cab, resumen_apps, liquidacion, gastos, df_viajes)
         ws_formato.update(range_name="A1:K22", values=matriz)
@@ -465,11 +524,35 @@ def guardar_en_google_sheets(sheet_id_raw, datos_cab, resumen_apps, liquidacion,
         ws_formato.format("A9:A22", {"horizontalAlignment": "LEFT", "textFormat": {"bold": True}})
         ws_formato.format("D5:K7", {"textFormat": {"bold": True, "fontSize": 12}})
 
+        # --- PEGAR EVIDENCIAS A LA DERECHA DEL CUADRO (M1:O22, Q1:S22...) ---
+        urls_evidencias = []
+        if evidencias_files:
+            col_inicio = 13  # Columna M
+            for archivo in evidencias_files:
+                url_img = subir_evidencia_imagen(archivo)
+                if url_img:
+                    urls_evidencias.append(url_img)
+                    c1_let = openpyxl.utils.get_column_letter(col_inicio)
+                    c2_let = openpyxl.utils.get_column_letter(col_inicio + 2)
+                    rango_img = f"{c1_let}1:{c2_let}22"
+                    ws_formato.merge_cells(rango_img)
+                    ws_formato.update(
+                        range_name=f"{c1_let}1",
+                        values=[[f'=IMAGE("{url_img}")']],
+                        value_input_option="USER_ENTERED"
+                    )
+                    ws_formato.format(rango_img, {
+                        "horizontalAlignment": "CENTER",
+                        "verticalAlignment": "MIDDLE",
+                        "borders": {"top": navy_border, "bottom": navy_border, "left": navy_border, "right": navy_border}
+                    })
+                    col_inicio += 4  # Deja 1 columna vacía entre cada foto
+
         # 2. Guardar también una fila resumen en la pestaña "Historial"
         try:
             ws_hist = spreadsheet.worksheet("Historial")
         except gspread.exceptions.WorksheetNotFound:
-            ws_hist = spreadsheet.add_worksheet(title="Historial", rows=1000, cols=28)
+            ws_hist = spreadsheet.add_worksheet(title="Historial", rows=1000, cols=29)
 
         if len(ws_hist.get_all_values()) == 0:
             encabezados = [
@@ -477,12 +560,15 @@ def guardar_en_google_sheets(sheet_id_raw, datos_cab, resumen_apps, liquidacion,
                 "H_Ingreso", "H_Salida", "Cabify_Efec", "Cabify_Tarj", "Uber_Efec", "Uber_Tarj",
                 "Yango_Efec", "Yango_Tarj", "Otros_Efec", "Otros_Tarj", "Total_Efec", "Total_Tarj",
                 "Yape", "Caja", "Gasolina", "Placa", "GNV", "Peajes", "Aeropuerto", "Adelanto",
-                "Efectivo_Neto_Entregar", "Timestamp_Lima"
+                "Efectivo_Neto_Entregar", "Timestamp_Lima", "Links_Evidencias"
             ]
             ws_hist.append_row(encabezados)
 
-        ws_hist.append_row(fila_resumen)
-        return True, f"✅ Reporte guardado con el formato exacto en la pestaña '{nombre_pestana}' y registrado en 'Historial'."
+        fila_con_links = fila_resumen + [" | ".join(urls_evidencias)]
+        ws_hist.append_row(fila_con_links)
+
+        msg_extra = f" con {len(urls_evidencias)} evidencia(s) adjunta(s)" if urls_evidencias else ""
+        return True, f"✅ Reporte guardado{msg_extra} en la pestaña '{nombre_pestana}' y registrado en 'Historial'."
     except Exception as e:
         return False, f"❌ Error al guardar en Google Sheets: {str(e)}"
 
@@ -625,6 +711,24 @@ with col_der:
 
 st.divider()
 
+# 5. SUBIR EVIDENCIAS (VOUCHERS GNV, GASOLINA, PEAJES, YAPE)
+st.subheader("5️⃣ Evidencias del Turno (Vouchers / Capturas)")
+st.caption("Sube las fotos de tus tickets o capturas. Se pegarán automáticamente a la derecha del cuadro en Excel y Google Sheets.")
+
+evidencias_subidas = st.file_uploader(
+    "Selecciona o toma fotos de tus evidencias",
+    type=["jpg", "jpeg", "png", "webp"],
+    accept_multiple_files=True
+)
+
+if evidencias_subidas:
+    cols_prev = st.columns(min(len(evidencias_subidas), 4))
+    for idx, img_file in enumerate(evidencias_subidas):
+        with cols_prev[idx % 4]:
+            st.image(img_file, caption=f"Evidencia {idx+1}", use_container_width=True)
+
+st.divider()
+
 # --- PREPARAR DATOS PARA EXPORTACIÓN ---
 datos_cab = {
     "nombre": nombre.upper(),
@@ -661,12 +765,12 @@ gastos = {
     "adelanto": adelanto
 }
 
-# 5. BOTONES DE DESCARGA Y GUARDADO EN GOOGLE SHEETS
-st.subheader("5️⃣ Exportar y Guardar Reporte")
+# 6. BOTONES DE DESCARGA Y GUARDADO EN GOOGLE SHEETS
+st.subheader("6️⃣ Exportar y Guardar Reporte")
 b1, b2, b3 = st.columns(3)
 
 with b1:
-    excel_bytes = generar_excel(datos_cab, resumen_apps, liquidacion, gastos, df_editado)
+    excel_bytes = generar_excel(datos_cab, resumen_apps, liquidacion, gastos, df_editado, evidencias_subidas)
     st.download_button(
         label="📥 Descargar Formato en EXCEL (.xlsx)",
         data=excel_bytes,
@@ -686,23 +790,23 @@ with b2:
 with b3:
     if st.button("☁️ Guardar en Google Sheets"):
         if "SHEET_ID" in st.secrets and "gcp_service_account" in st.secrets:
-            fila_gs = [
-                datos_cab["fecha"], datos_cab["nombre"], datos_cab["turno"],
-                km_ingreso, km_salida, km_recorrido,
-                datos_cab["h_ingreso"], datos_cab["h_salida"],
-                cab_ef, cab_tj, ube_ef, ube_tj, yan_ef, yan_tj, otr_ef, otr_tj,
-                tot_ef, tot_tj, yape_total, caja, gasolina, gastos["placa"],
-                gnv, peajes, aeropuerto, adelanto, efectivo_neto,
-                ahora_lima.strftime("%Y-%m-%d %H:%M:%S")
-            ]
-            ok, msg = guardar_en_google_sheets(
-                st.secrets["SHEET_ID"], datos_cab, resumen_apps, liquidacion, gastos, df_editado, fila_gs
-            )
-            if ok:
-                st.success(msg)
-            else:
-                st.error(msg)
+            with st.spinner("Subiendo evidencias y guardando formato en Google Sheets..."):
+                fila_gs = [
+                    datos_cab["fecha"], datos_cab["nombre"], datos_cab["turno"],
+                    km_ingreso, km_salida, km_recorrido,
+                    datos_cab["h_ingreso"], datos_cab["h_salida"],
+                    cab_ef, cab_tj, ube_ef, ube_tj, yan_ef, yan_tj, otr_ef, otr_tj,
+                    tot_ef, tot_tj, yape_total, caja, gasolina, gastos["placa"],
+                    gnv, peajes, aeropuerto, adelanto, efectivo_neto,
+                    ahora_lima.strftime("%Y-%m-%d %H:%M:%S")
+                ]
+                ok, msg = guardar_en_google_sheets(
+                    st.secrets["SHEET_ID"], datos_cab, resumen_apps, liquidacion, gastos, df_editado, fila_gs, evidencias_subidas
+                )
+                if ok:
+                    st.success(msg)
+                else:
+                    st.error(msg)
         else:
             st.warning("⚠️ Configura 'SHEET_ID' y 'gcp_service_account' en los Secrets de Streamlit para activar el guardado en la nube.")
-
 
