@@ -9,7 +9,6 @@ from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib import colors
 from reportlab.platypus import SimpleDocTemplate, Table, TableStyle
 import gspread
-from google.oauth2.service_account import Credentials
 
 # --- CONFIGURACIÓN DE PÁGINA ---
 st.set_page_config(
@@ -285,7 +284,6 @@ def generar_excel(datos_cab, resumen_apps, liquidacion, gastos, df_viajes):
     wb.save(output)
     output.seek(0)
     return output
-
 def generar_pdf(datos_cab, resumen_apps, liquidacion, gastos, df_viajes):
     buffer = io.BytesIO()
     doc = SimpleDocTemplate(buffer, pagesize=landscape(A4), rightMargin=20, leftMargin=20, topMargin=20, bottomMargin=20)
@@ -409,13 +407,8 @@ def generar_pdf(datos_cab, resumen_apps, liquidacion, gastos, df_viajes):
 
 def guardar_en_google_sheets(sheet_id, fila_datos):
     try:
-                scopes = [
-            "https://googleapis.com",
-            "https://googleapis.com"
-        ]        
         creds_dict = dict(st.secrets["gcp_service_account"])
-        creds = Credentials.from_service_account_info(creds_dict, scopes=scopes)
-        client = gspread.authorize(creds)
+        client = gspread.service_account_from_dict(creds_dict)
         sheet = client.open_by_key(sheet_id).sheet1
 
         if len(sheet.get_all_values()) == 0:
@@ -649,5 +642,3 @@ with b3:
                 st.error(msg)
         else:
             st.warning("⚠️ Configura 'SHEET_ID' y 'gcp_service_account' en los Secrets de Streamlit para activar el guardado en la nube.")
-
-
