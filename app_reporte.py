@@ -1,0 +1,621 @@
+import streamlit as st
+import pandas as pd
+import io
+from datetime import datetime
+from zoneinfo import ZoneInfo
+import openpyxl
+from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+from reportlab.lib.pagesizes import A4, landscape
+from reportlab.lib import colors
+from reportlab.platypus import SimpleDocTemplate, Table, TableStyle
+import gspread
+from google.oauth2.service_account import Credentials
+
+# --- CONFIGURACIÓN DE PÁGINA ---
+st.set_page_config(
+    page_title="Reporte Diario - Movilidad",
+    page_icon="🚖",
+    layout="wide",
+    initial_sidebar_state="collapsed"
+)
+
+# --- ESTILOS PERSONALIZADOS (AZUL MARINO) ---
+st.markdown("""
+    <style>
+    .stApp {
+        background-color: #0B132B;
+        color: #FFFFFF;
+    }
+    .header-banner {
+        background-color: #1C2541;
+        padding: 15px 20px;
+        border-radius: 8px;
+        border-left: 6px solid #3A86FF;
+        margin-bottom: 20px;
+    }
+    .header-title {
+        color: #FFFFFF;
+        font-size: 26px;
+        font-weight: bold;
+        margin: 0;
+    }
+    .header-subtitle {
+        color: #A0C4FF;
+        font-size: 14px;
+        margin: 0;
+    }
+    div.stButton > button {
+        background-color: #1D3557;
+        color: white;
+        border: 1px solid #457B9D;
+        border-radius: 6px;
+        font-weight: bold;
+        width: 100%;
+    }
+    div.stButton > button:hover {
+        background-color: #3A86FF;
+        color: white;
+        border-color: #FFFFFF;
+    }
+    .metric-box {
+        background-color: #1C2541;
+        padding: 12px;
+        border-radius: 6px;
+        border: 1px solid #3A506B;
+        text-align: center;
+    }
+    .metric-label {
+        font-size: 12px;
+        color: #A0C4FF;
+        text-transform: uppercase;
+    }
+    .metric-value {
+        font-size: 20px;
+        font-weight: bold;
+        color: #FFFFFF;
+    }
+    </style>
+""", unsafe_allow_html=True)
+
+# --- ENCABEZADO ---
+st.markdown("""
+    <div class="header-banner">
+        <p class="header-title">🚖 REPORTE DIARIO DE PRODUCCIÓN</p>
+        <p class="header-subtitle">Control de Carreras, Liquidación y Gastos Operativos</p>
+    </div>
+""", unsafe_allow_html=True)
+
+# --- ZONA HORARIA LIMA ---
+lima_tz = ZoneInfo("America/Lima")
+ahora_lima = datetime.now(lima_tz)
+
+def generar_excel(datos_cab, resumen_apps, liquidacion, gastos, df_viajes):
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Reporte Diario"
+    ws.page_setup.orientation = ws.ORIENTATION_LANDSCAPE
+    ws.page_setup.paperSize = ws.PAPERSIZE_A4
+
+    # Estilos Azul Marino
+    navy_fill = PatternFill(start_color="1B365D", end_color="1B365D", fill_type="solid")
+    sub_fill = PatternFill(start_color="D9E2EC", end_color="D9E2EC", fill_type="solid")
+    white_bold = Font(name="Arial", size=10, bold=True, color="FFFFFF")
+    title_font = Font(name="Arial", size=14, bold=True, color="FFFFFF")
+    bold_font = Font(name="Arial", size=10, bold=True, color="000000")
+
+    thin_side = Side(border_style="thin", color="1B365D")
+    border_all = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
+    center_align = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    left_align = Alignment(horizontal="left", vertical="center")
+
+    # Fila 1: Nombre, Título, Fecha
+    ws.merge_cells("A1:C1")
+    ws["A1"] = f"NOMBRE: {datos_cab['nombre']}"
+    ws["A1"].font = bold_font
+    ws["A1"].alignment = left_align
+
+    ws.merge_cells("D1:I1")
+    ws["D1"] = "REPORTE DIARIO"
+    ws["D1"].font = title_font
+    ws["D1"].fill = navy_fill
+    ws["D1"].alignment = center_align
+
+    ws.merge_cells("J1:K1")
+    ws["J1"] = f"FECHA: {datos_cab['fecha']}"
+    ws["J1"].font = bold_font
+    ws["J1"].alignment = center_align
+
+    # Fila 2: Encabezados de Tabla Superior
+    headers_sup = [
+        ("A2", "APP"), ("B2", "EFECTIVO"), ("C2", "TARJETA"),
+        ("D2", "TURNO"), ("E2", "KM INGRESO"), ("F2", "KM SALIDA"),
+        ("G2", "KM RECORRIDO"), ("H2", "H/INGRESO"), ("I2", "H/SALIDA")
+    ]
+    ws.merge_cells("I2:K2")
+
+    for cell_ref, text in headers_sup:
+        ws[cell_ref] = text
+        ws[cell_ref].font = white_bold
+        ws[cell_ref].fill = navy_fill
+        ws[cell_ref].alignment = center_align
+
+    # Fila 3: Cabify + Datos de Turno/Km/Horas
+    ws["A3"] = "CABIFY"
+    ws["A3"].font = bold_font
+    ws["B3"] = resumen_apps["CABIFY"]["EFECTIVO"]
+    ws["C3"] = resumen_apps["CABIFY"]["TARJETA"]
+    ws["D3"] = datos_cab["turno"]
+    ws["E3"] = datos_cab["km_ingreso"]
+    ws["F3"] = datos_cab["km_salida"]
+    ws["G3"] = datos_cab["km_recorrido"]
+    ws["H3"] = datos_cab["h_ingreso"]
+    ws.merge_cells("I3:K3")
+    ws["I3"] = datos_cab["h_salida"]
+    for col_let in ["D", "E", "F", "G", "H", "I"]:
+        ws[f"{col_let}3"].alignment = center_align
+
+    # Fila 4-7: Uber, Yango, Otros, Total
+    apps_orden = ["UBER", "YANGO", "OTROS", "TOTAL"]
+    for idx, app in enumerate(apps_orden, start=4):
+        ws[f"A{idx}"] = app
+        ws[f"A{idx}"].font = bold_font
+        ws[f"B{idx}"] = resumen_apps[app]["EFECTIVO"]
+        ws[f"C{idx}"] = resumen_apps[app]["TARJETA"]
+        if app == "TOTAL":
+            ws[f"A{idx}"].fill = sub_fill
+            ws[f"B{idx}"].fill = sub_fill
+            ws[f"C{idx}"].fill = sub_fill
+            ws[f"B{idx}"].font = bold_font
+            ws[f"C{idx}"].font = bold_font
+
+    # Bloque Liquidación (D4:K7)
+    ws.merge_cells("D4:E4")
+    ws["D4"] = "EFECTIVO TOTAL"
+    ws.merge_cells("F4:H4")
+    ws["F4"] = "YAPE"
+    ws.merge_cells("I4:K4")
+    ws["I4"] = "EFECTIVO NETO"
+
+    for ref in ["D4", "F4", "I4"]:
+        ws[ref].font = white_bold
+        ws[ref].fill = navy_fill
+        ws[ref].alignment = center_align
+
+    ws.merge_cells("D5:E7")
+    ws["D5"] = liquidacion["efectivo_total"]
+    ws.merge_cells("F5:H7")
+    ws["F5"] = liquidacion["yape"]
+    ws.merge_cells("I5:K7")
+    ws["I5"] = liquidacion["efectivo_neto"]
+
+    for ref in ["D5", "F5", "I5"]:
+        ws[ref].font = Font(name="Arial", size=12, bold=True)
+        ws[ref].alignment = center_align
+
+    # Fila 8: Producción del Día + Encabezados Detalle Apps
+    ws.merge_cells("A8:C8")
+    ws["A8"] = "PRODUCCIÓN DEL DÍA"
+    ws["A8"].font = white_bold
+    ws["A8"].fill = navy_fill
+    ws["A8"].alignment = center_align
+
+    app_cols = [("D8:E8", "CABIFY"), ("F8:G8", "UBER"), ("H8:I8", "YANGO"), ("J8:K8", "OTROS")]
+    for rng, title in app_cols:
+        ws.merge_cells(rng)
+        top_left = rng.split(":")[0]
+        ws[top_left] = title
+        ws[top_left].font = white_bold
+        ws[top_left].fill = navy_fill
+        ws[top_left].alignment = center_align
+
+    # Fila 9: Sub-encabezados Efectivo / Tarjeta para detalle
+    sub_cols = ["D9", "E9", "F9", "G9", "H9", "I9", "J9", "K9"]
+    for idx, col in enumerate(sub_cols):
+        ws[col] = "EFECTIVO" if idx % 2 == 0 else "TARJETA"
+        ws[col].font = bold_font
+        ws[col].fill = sub_fill
+        ws[col].alignment = center_align
+
+    # Gastos (A9:C22 - 2 filas por cada ítem)
+    items_gastos = [
+        ("CAJA", gastos["caja"]),
+        ("GASOLINA", gastos["gasolina"]),
+        ("PLACA", gastos["placa"]),
+        ("GNV", gastos["gnv"]),
+        ("PEAJES", gastos["peajes"]),
+        ("AEROPUERTO", gastos["aeropuerto"]),
+        ("ADELANTO", gastos["adelanto"]),
+    ]
+    fila_gasto = 9
+    for label, val in items_gastos:
+        ws.merge_cells(f"A{fila_gasto}:A{fila_gasto+1}")
+        ws.merge_cells(f"B{fila_gasto}:C{fila_gasto+1}")
+        ws[f"A{fila_gasto}"] = label
+        ws[f"A{fila_gasto}"].font = bold_font
+        ws[f"A{fila_gasto}"].alignment = left_align
+        ws[f"B{fila_gasto}"] = val
+        ws[f"B{fila_gasto}"].alignment = center_align
+        fila_gasto += 2
+
+    # Llenar detalle de carreras (Filas 10 a 22)
+    cols_df = [
+        "CABIFY_EFECTIVO", "CABIFY_TARJETA",
+        "UBER_EFECTIVO", "UBER_TARJETA",
+        "YANGO_EFECTIVO", "YANGO_TARJETA",
+        "OTROS_EFECTIVO", "OTROS_TARJETA"
+    ]
+    excel_cols = ["D", "E", "F", "G", "H", "I", "J", "K"]
+
+    for r_idx in range(13):
+        excel_row = 10 + r_idx
+        if r_idx < len(df_viajes):
+            for c_idx, col_name in enumerate(cols_df):
+                val = df_viajes.iloc[r_idx][col_name]
+                if pd.notna(val) and float(val) > 0:
+                    ws[f"{excel_cols[c_idx]}{excel_row}"] = float(val)
+
+    # Aplicar bordes y formato numérico a toda la grilla
+    for row in ws.iter_rows(min_row=1, max_row=22, min_col=1, max_col=11):
+        for cell in row:
+            cell.border = border_all
+            if isinstance(cell.value, (int, float)) and not (cell.row == 3 and cell.column in [5, 6, 7]):
+                cell.number_format = '#,##0.00'
+
+    # Ajustar anchos
+    anchos = {"A": 15, "B": 12, "C": 12, "D": 12, "E": 12, "F": 12, "G": 12, "H": 12, "I": 12, "J": 12, "K": 12}
+    for col_letter, width in anchos.items():
+        ws.column_dimensions[col_letter].width = width
+
+    output = io.BytesIO()
+    wb.save(output)
+    output.seek(0)
+    return output
+
+def generar_pdf(datos_cab, resumen_apps, liquidacion, gastos, df_viajes):
+    buffer = io.BytesIO()
+    doc = SimpleDocTemplate(buffer, pagesize=landscape(A4), rightMargin=20, leftMargin=20, topMargin=20, bottomMargin=20)
+    elements = []
+
+    navy = colors.HexColor("#1B365D")
+    light_navy = colors.HexColor("#D9E2EC")
+
+    data = []
+    # Fila 0
+    data.append([f"NOMBRE: {datos_cab['nombre']}", "", "", "REPORTE DIARIO", "", "", "", "", "", f"FECHA: {datos_cab['fecha']}", ""])
+    # Fila 1
+    data.append(["APP", "EFECTIVO", "TARJETA", "TURNO", "KM INGRESO", "KM SALIDA", "KM RECORRIDO", "H/INGRESO", "H/SALIDA", "", ""])
+    # Fila 2
+    data.append([
+        "CABIFY", f"{resumen_apps['CABIFY']['EFECTIVO']:.2f}", f"{resumen_apps['CABIFY']['TARJETA']:.2f}",
+        datos_cab["turno"], str(datos_cab["km_ingreso"]), str(datos_cab["km_salida"]),
+        str(datos_cab["km_recorrido"]), datos_cab["h_ingreso"], datos_cab["h_salida"], "", ""
+    ])
+    # Fila 3
+    data.append(["UBER", f"{resumen_apps['UBER']['EFECTIVO']:.2f}", f"{resumen_apps['UBER']['TARJETA']:.2f}", "EFECTIVO TOTAL", "", "YAPE", "", "", "EFECTIVO NETO", "", ""])
+    # Fila 4
+    data.append(["YANGO", f"{resumen_apps['YANGO']['EFECTIVO']:.2f}", f"{resumen_apps['YANGO']['TARJETA']:.2f}", f"S/ {liquidacion['efectivo_total']:.2f}", "", f"S/ {liquidacion['yape']:.2f}", "", "", f"S/ {liquidacion['efectivo_neto']:.2f}", "", ""])
+    # Fila 5
+    data.append(["OTROS", f"{resumen_apps['OTROS']['EFECTIVO']:.2f}", f"{resumen_apps['OTROS']['TARJETA']:.2f}", "", "", "", "", "", "", "", ""])
+    # Fila 6
+    data.append(["TOTAL", f"{resumen_apps['TOTAL']['EFECTIVO']:.2f}", f"{resumen_apps['TOTAL']['TARJETA']:.2f}", "", "", "", "", "", "", "", ""])
+    # Fila 7
+    data.append(["PRODUCCIÓN DEL DÍA", "", "", "CABIFY", "", "UBER", "", "YANGO", "", "OTROS", ""])
+    # Fila 8
+    data.append(["CONCEPTO", "MONTO", "", "EFECTIVO", "TARJETA", "EFECTIVO", "TARJETA", "EFECTIVO", "TARJETA", "EFECTIVO", "TARJETA"])
+
+    lista_gastos = [
+        ("CAJA", f"S/ {gastos['caja']:.2f}"),
+        ("GASOLINA", f"S/ {gastos['gasolina']:.2f}"),
+        ("PLACA", str(gastos['placa'])),
+        ("GNV", f"S/ {gastos['gnv']:.2f}"),
+        ("PEAJES", f"S/ {gastos['peajes']:.2f}"),
+        ("AEROPUERTO", f"S/ {gastos['aeropuerto']:.2f}"),
+        ("ADELANTO", f"S/ {gastos['adelanto']:.2f}"),
+    ]
+
+    cols_df = [
+        "CABIFY_EFECTIVO", "CABIFY_TARJETA",
+        "UBER_EFECTIVO", "UBER_TARJETA",
+        "YANGO_EFECTIVO", "YANGO_TARJETA",
+        "OTROS_EFECTIVO", "OTROS_TARJETA"
+    ]
+
+    for i in range(14):
+        g_lbl, g_val = ("", "")
+        if i % 2 == 0 and (i // 2) < len(lista_gastos):
+            g_lbl, g_val = lista_gastos[i // 2]
+
+        row_viajes = []
+        for c_name in cols_df:
+            if i < len(df_viajes) and pd.notna(df_viajes.iloc[i][c_name]) and float(df_viajes.iloc[i][c_name]) > 0:
+                row_viajes.append(f"{float(df_viajes.iloc[i][c_name]):.2f}")
+            else:
+                row_viajes.append("")
+
+        data.append([g_lbl, g_val, ""] + row_viajes)
+
+    col_widths = [75, 65, 65, 70, 70, 70, 75, 70, 70, 70, 70]
+    table = Table(data, colWidths=col_widths)
+
+    style = TableStyle([
+        ('GRID', (0, 0), (-1, -1), 0.7, navy),
+        ('FONTNAME', (0, 0), (-1, -1), 'Helvetica'),
+        ('FONTSIZE', (0, 0), (-1, -1), 8),
+        ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
+        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+
+        ('SPAN', (0, 0), (2, 0)),
+        ('SPAN', (3, 0), (8, 0)),
+        ('SPAN', (9, 0), (10, 0)),
+        ('BACKGROUND', (3, 0), (8, 0), navy),
+        ('TEXTCOLOR', (3, 0), (8, 0), colors.white),
+        ('FONTSIZE', (3, 0), (8, 0), 12),
+        ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+
+        ('SPAN', (8, 1), (10, 1)),
+        ('SPAN', (8, 2), (10, 2)),
+        ('BACKGROUND', (0, 1), (10, 1), navy),
+        ('TEXTCOLOR', (0, 1), (10, 1), colors.white),
+        ('FONTNAME', (0, 1), (10, 1), 'Helvetica-Bold'),
+
+        ('BACKGROUND', (0, 6), (2, 6), light_navy),
+        ('FONTNAME', (0, 6), (2, 6), 'Helvetica-Bold'),
+
+        ('SPAN', (3, 3), (4, 3)),
+        ('SPAN', (5, 3), (7, 3)),
+        ('SPAN', (8, 3), (10, 3)),
+        ('BACKGROUND', (3, 3), (10, 3), navy),
+        ('TEXTCOLOR', (3, 3), (10, 3), colors.white),
+        ('FONTNAME', (3, 3), (10, 3), 'Helvetica-Bold'),
+
+        ('SPAN', (3, 4), (4, 6)),
+        ('SPAN', (5, 4), (7, 6)),
+        ('SPAN', (8, 4), (10, 6)),
+        ('FONTSIZE', (3, 4), (10, 6), 11),
+        ('FONTNAME', (3, 4), (10, 6), 'Helvetica-Bold'),
+
+        ('SPAN', (0, 7), (2, 7)),
+        ('SPAN', (3, 7), (4, 7)),
+        ('SPAN', (5, 7), (6, 7)),
+        ('SPAN', (7, 7), (8, 7)),
+        ('SPAN', (9, 7), (10, 7)),
+        ('BACKGROUND', (0, 7), (10, 7), navy),
+        ('TEXTCOLOR', (0, 7), (10, 7), colors.white),
+        ('FONTNAME', (0, 7), (10, 7), 'Helvetica-Bold'),
+
+        ('SPAN', (1, 8), (2, 8)),
+        ('BACKGROUND', (0, 8), (10, 8), light_navy),
+        ('FONTNAME', (0, 8), (10, 8), 'Helvetica-Bold'),
+    ])
+
+    for r in range(9, 23, 2):
+        style.add('SPAN', (0, r), (0, r+1))
+        style.add('SPAN', (1, r), (2, r+1))
+        style.add('FONTNAME', (0, r), (0, r+1), 'Helvetica-Bold')
+
+    table.setStyle(style)
+    elements.append(table)
+    doc.build(elements)
+    buffer.seek(0)
+    return buffer
+
+def guardar_en_google_sheets(sheet_id, fila_datos):
+    try:
+        scopes = [
+            "https://googleapis.com",
+            "https://googleapis.com"
+        ]
+        creds_dict = dict(st.secrets["gcp_service_account"])
+        creds = Credentials.from_service_account_info(creds_dict, scopes=scopes)
+        client = gspread.authorize(creds)
+        sheet = client.open_by_key(sheet_id).sheet1
+
+        if len(sheet.get_all_values()) == 0:
+            encabezados = [
+                "Fecha", "Nombre", "Turno", "Km_Ingreso", "Km_Salida", "Km_Recorrido",
+                "H_Ingreso", "H_Salida", "Cabify_Efec", "Cabify_Tarj", "Uber_Efec", "Uber_Tarj",
+                "Yango_Efec", "Yango_Tarj", "Otros_Efec", "Otros_Tarj", "Total_Efec", "Total_Tarj",
+                "Yape", "Caja", "Gasolina", "Placa", "GNV", "Peajes", "Aeropuerto", "Adelanto",
+                "Efectivo_Neto_Entregar", "Timestamp_Lima"
+            ]
+            sheet.append_row(encabezados)
+
+        sheet.append_row(fila_datos)
+        return True, "✅ Registro guardado exitosamente en Google Sheets."
+    except Exception as e:
+        return False, f"❌ Error al conectar con Google Sheets: {str(e)}"
+
+# --- INTERFAZ DE USUARIO ---
+# 1. DATOS GENERALES Y TURNO
+st.subheader("1️⃣ Datos del Turno y Vehículo")
+col1, col2, col3, col4 = st.columns(4)
+with col1:
+    nombre = st.text_input("NOMBRE DEL CONDUCTOR", placeholder="Ej. Juan Pérez")
+with col2:
+    fecha = st.date_input("FECHA", value=ahora_lima.date())
+with col3:
+    turno = st.selectbox("TURNO", ["DÍA", "NOCHE", "COMPLETO"])
+with col4:
+    placa = st.text_input("PLACA", placeholder="Ej. ABC-123")
+
+col_k1, col_k2, col_k3, col_h1, col_h2 = st.columns(5)
+with col_k1:
+    km_ingreso = st.number_input("KM INGRESO", min_value=0, step=1, value=0)
+with col_k2:
+    km_salida = st.number_input("KM SALIDA", min_value=0, step=1, value=0)
+with col_k3:
+    km_recorrido = max(0, km_salida - km_ingreso)
+    st.metric("KM RECORRIDO", f"{km_recorrido} km")
+with col_h1:
+    h_ingreso = st.time_input("H/INGRESO", value=ahora_lima.time())
+with col_h2:
+    h_salida = st.time_input("H/SALIDA", value=ahora_lima.time())
+
+st.divider()
+
+# 2. REGISTRO DE CARRERAS (CÁLCULO AUTOMÁTICO)
+st.subheader("2️⃣ Detalle de Carreras por Aplicación (Ingresa cada viaje)")
+st.caption("Puedes agregar o editar filas. Los totales superiores se calcularán automáticamente.")
+
+if "df_viajes" not in st.session_state:
+    st.session_state.df_viajes = pd.DataFrame(
+        [[0.0]*8 for _ in range(10)],
+        columns=[
+            "CABIFY_EFECTIVO", "CABIFY_TARJETA",
+            "UBER_EFECTIVO", "UBER_TARJETA",
+            "YANGO_EFECTIVO", "YANGO_TARJETA",
+            "OTROS_EFECTIVO", "OTROS_TARJETA"
+        ]
+    )
+
+df_editado = st.data_editor(
+    st.session_state.df_viajes,
+    num_rows="dynamic",
+    use_container_width=True,
+    column_config={
+        "CABIFY_EFECTIVO": st.column_config.NumberColumn("CABIFY (Efec)", min_value=0.0, format="S/ %.2f"),
+        "CABIFY_TARJETA": st.column_config.NumberColumn("CABIFY (Tarj)", min_value=0.0, format="S/ %.2f"),
+        "UBER_EFECTIVO": st.column_config.NumberColumn("UBER (Efec)", min_value=0.0, format="S/ %.2f"),
+        "UBER_TARJETA": st.column_config.NumberColumn("UBER (Tarj)", min_value=0.0, format="S/ %.2f"),
+        "YANGO_EFECTIVO": st.column_config.NumberColumn("YANGO (Efec)", min_value=0.0, format="S/ %.2f"),
+        "YANGO_TARJETA": st.column_config.NumberColumn("YANGO (Tarj)", min_value=0.0, format="S/ %.2f"),
+        "OTROS_EFECTIVO": st.column_config.NumberColumn("OTROS (Efec)", min_value=0.0, format="S/ %.2f"),
+        "OTROS_TARJETA": st.column_config.NumberColumn("OTROS (Tarj)", min_value=0.0, format="S/ %.2f"),
+    }
+)
+
+# Cálculos automáticos de totales por App
+cab_ef = float(df_editado["CABIFY_EFECTIVO"].sum())
+cab_tj = float(df_editado["CABIFY_TARJETA"].sum())
+ube_ef = float(df_editado["UBER_EFECTIVO"].sum())
+ube_tj = float(df_editado["UBER_TARJETA"].sum())
+yan_ef = float(df_editado["YANGO_EFECTIVO"].sum())
+yan_tj = float(df_editado["YANGO_TARJETA"].sum())
+otr_ef = float(df_editado["OTROS_EFECTIVO"].sum())
+otr_tj = float(df_editado["OTROS_TARJETA"].sum())
+
+tot_ef = cab_ef + ube_ef + yan_ef + otr_ef
+tot_tj = cab_tj + ube_tj + yan_tj + otr_tj
+
+st.divider()
+
+# 3. GASTOS / PRODUCCIÓN DEL DÍA Y LIQUIDACIÓN
+col_izq, col_der = st.columns(2)
+
+with col_izq:
+    st.subheader("3️⃣ Producción del Día / Gastos")
+    g_c1, g_c2 = st.columns(2)
+    with g_c1:
+        caja = st.number_input("CAJA (Base inicial +)", min_value=0.0, step=1.0, format="%.2f")
+        gasolina = st.number_input("GASOLINA (-)", min_value=0.0, step=1.0, format="%.2f")
+        gnv = st.number_input("GNV (-)", min_value=0.0, step=1.0, format="%.2f")
+    with g_c2:
+        peajes = st.number_input("PEAJES (-)", min_value=0.0, step=1.0, format="%.2f")
+        aeropuerto = st.number_input("AEROPUERTO (-)", min_value=0.0, step=1.0, format="%.2f")
+        adelanto = st.number_input("ADELANTO (-)", min_value=0.0, step=1.0, format="%.2f")
+
+with col_der:
+    st.subheader("4️⃣ Resumen y Liquidación")
+    resumen_df = pd.DataFrame({
+        "APP": ["CABIFY", "UBER", "YANGO", "OTROS", "TOTAL"],
+        "EFECTIVO": [cab_ef, ube_ef, yan_ef, otr_ef, tot_ef],
+        "TARJETA": [cab_tj, ube_tj, yan_tj, otr_tj, tot_tj]
+    })
+    st.dataframe(
+        resumen_df.style.format({"EFECTIVO": "S/ {:.2f}", "TARJETA": "S/ {:.2f}"}),
+        use_container_width=True,
+        hide_index=True
+    )
+
+    yape = st.number_input("PAGOS RECIBIDOS POR YAPE (Se descuenta del efectivo físico)", min_value=0.0, step=1.0, format="%.2f")
+
+    total_gastos = gasolina + gnv + peajes + aeropuerto + adelanto
+    efectivo_neto = (tot_ef + caja) - (yape + total_gastos)
+
+    m1, m2, m3 = st.columns(3)
+    with m1:
+        st.markdown(f'<div class="metric-box"><div class="metric-label">Efectivo Total Apps</div><div class="metric-value">S/ {tot_ef:.2f}</div></div>', unsafe_allow_html=True)
+    with m2:
+        st.markdown(f'<div class="metric-box"><div class="metric-label">Yape</div><div class="metric-value">S/ {yape:.2f}</div></div>', unsafe_allow_html=True)
+    with m3:
+        st.markdown(f'<div class="metric-box"><div class="metric-label">Efectivo a Entregar</div><div class="metric-value">S/ {efectivo_neto:.2f}</div></div>', unsafe_allow_html=True)
+
+st.divider()
+
+# --- PREPARAR DATOS PARA EXPORTACIÓN ---
+datos_cab = {
+    "nombre": nombre.upper(),
+    "fecha": fecha.strftime("%d/%m/%Y"),
+    "turno": turno,
+    "km_ingreso": km_ingreso,
+    "km_salida": km_salida,
+    "km_recorrido": km_recorrido,
+    "h_ingreso": h_ingreso.strftime("%H:%M"),
+    "h_salida": h_salida.strftime("%H:%M")
+}
+
+resumen_apps = {
+    "CABIFY": {"EFECTIVO": cab_ef, "TARJETA": cab_tj},
+    "UBER": {"EFECTIVO": ube_ef, "TARJETA": ube_tj},
+    "YANGO": {"EFECTIVO": yan_ef, "TARJETA": yan_tj},
+    "OTROS": {"EFECTIVO": otr_ef, "TARJETA": otr_tj},
+    "TOTAL": {"EFECTIVO": tot_ef, "TARJETA": tot_tj}
+}
+
+liquidacion = {
+    "efectivo_total": tot_ef,
+    "yape": yape,
+    "efectivo_neto": efectivo_neto
+}
+
+gastos = {
+    "caja": caja,
+    "gasolina": gasolina,
+    "placa": placa.upper(),
+    "gnv": gnv,
+    "peajes": peajes,
+    "aeropuerto": aeropuerto,
+    "adelanto": adelanto
+}
+
+# 5. BOTONES DE DESCARGA Y GUARDADO EN GOOGLE SHEETS
+st.subheader("5️⃣ Exportar y Guardar Reporte")
+b1, b2, b3 = st.columns(3)
+
+with b1:
+    excel_bytes = generar_excel(datos_cab, resumen_apps, liquidacion, gastos, df_editado)
+    st.download_button(
+        label="📥 Descargar Formato en EXCEL (.xlsx)",
+        data=excel_bytes,
+        file_name=f"Reporte_Diario_{fecha.strftime('%Y%m%d')}.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )
+
+with b2:
+    pdf_bytes = generar_pdf(datos_cab, resumen_apps, liquidacion, gastos, df_editado)
+    st.download_button(
+        label="📄 Descargar Formato en PDF (.pdf)",
+        data=pdf_bytes,
+        file_name=f"Reporte_Diario_{fecha.strftime('%Y%m%d')}.pdf",
+        mime="application/pdf"
+    )
+
+with b3:
+    if st.button("☁️ Guardar en Google Sheets"):
+        if "SHEET_ID" in st.secrets and "gcp_service_account" in st.secrets:
+            fila_gs = [
+                datos_cab["fecha"], datos_cab["nombre"], datos_cab["turno"],
+                km_ingreso, km_salida, km_recorrido,
+                datos_cab["h_ingreso"], datos_cab["h_salida"],
+                cab_ef, cab_tj, ube_ef, ube_tj, yan_ef, yan_tj, otr_ef, otr_tj,
+                tot_ef, tot_tj, yape, caja, gasolina, gastos["placa"],
+                gnv, peajes, aeropuerto, adelanto, efectivo_neto,
+                ahora_lima.strftime("%Y-%m-%d %H:%M:%S")
+            ]
+            ok, msg = guardar_en_google_sheets(st.secrets["SHEET_ID"], fila_gs)
+            if ok:
+                st.success(msg)
+            else:
+                st.error(msg)
+        else:
+            st.warning("⚠️ Configura 'SHEET_ID' y 'gcp_service_account' en los Secrets de Streamlit para activar el guardado en la nube.")
